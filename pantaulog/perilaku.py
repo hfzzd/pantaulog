@@ -6,12 +6,13 @@ melihat pola lintas waktu dari satu IP:
 - **Brute-force login** — banyak percobaan masuk yang gagal (POST ke
   jalur login dengan status 401/403) dalam jendela waktu singkat.
 - **Pemindaian** — banyak respons 404 dari satu IP dalam jendela
-  waktu singkat (menyusul di commit berikut).
-- **User-Agent mencurigakan** — agen kosong atau menyerupai alat
-  pemindai (menyusul di commit berikut).
+  waktu singkat (menebak-nebak jalur: /wp-admin, /.git/config, ...).
+- **User-Agent mencurigakan** — agen kosong, atau agen yang menyerupai
+  alat pemindai (sqlmap, nikto, nmap, ...).
 
 Ambang dan jendela bisa diubah pemanggil; nilai bawaan dipilih supaya
-pengguna normal tidak kena: 5 kali gagal masuk dalam 10 menit.
+pengguna normal tidak kena: 5 kali gagal masuk dalam 10 menit, atau
+10 kali 404 dalam 5 menit.
 """
 
 from __future__ import annotations
@@ -24,7 +25,10 @@ from .parser import EntriLog
 __all__ = [
     "TemuanPerilaku",
     "JALUR_MASUK",
+    "AGEN_MENCURIGAKAN",
     "deteksi_brute_force",
+    "deteksi_pemindaian",
+    "deteksi_agen_mencurigakan",
     "analisis_perilaku",
 ]
 
@@ -129,12 +133,122 @@ def analisis_perilaku(
     entri,
     ambang_brute: int = 5,
     jendela_brute_menit: int = 10,
+    ambang_pindai: int = 10,
+    jendela_pindai_menit: int = 5,
 ) -> list:
-    """Jalankan semua deteksi perilaku; kembalikan semua temuan.
-
-    Sejauh ini baru brute-force login; pemindaian dan user-agent
-    mencurigakan ditambahkan di commit berikut.
-    """
-    return deteksi_brute_force(
-        entri, ambang=ambang_brute, jendela_menit=jendela_brute_menit
+    """Jalankan semua deteksi perilaku; kembalikan semua temuan."""
+    return (
+        deteksi_brute_force(
+            entri, ambang=ambang_brute, jendela_menit=jendela_brute_menit
+        )
+        + deteksi_pemindaian(
+            entri, ambang=ambang_pindai, jendela_menit=jendela_pindai_menit
+        )
+        + deteksi_agen_mencurigakan(entri)
     )
+
+
+# Potongan user-agent yang menandakan alat pemindai/serangan yang
+# dikenal. Sengaja TIDAK memasukkan curl/wget/python-requests: alat
+# itu juga dipakai monitoring dan skrip yang sah, sehingga memasukkan
+# mereka akan membanjiri laporan dengan positif palsu.
+AGEN_MENCURIGAKAN = (
+    "sqlmap",
+    "nikto",
+    "nmap",
+    "dirbuster",
+    "gobuster",
+    "wfuzz",
+    "hydra",
+    "metasploit",
+    "masscan",
+    "zgrab",
+    "nuclei",
+    "burpsuite",
+    "wpscan",
+    "dirb",
+    "ffuf",
+    "acunetix",
+    "nessus",
+    "openvas",
+    "whatweb",
+    "zap",
+)
+
+
+def deteksi_pemindaian(
+    entri, ambang: int = 10, jendela_menit: int = 5
+) -> list:
+    """Deteksi pemindaian: >= ``ambang`` respons 404 dari satu IP dalam
+    ``jendela_menit`` menit. Mengembalikan satu ``TemuanPerilaku`` per
+    IP yang melewati ambang (jendela terpadatnya)."""
+    jendela = timedelta(minutes=jendela_menit)
+    per_ip: dict = {}
+    for e in entri:
+        if e.status == 404:
+            per_ip.setdefault(e.ip, []).append(e)
+    temuan = []
+    for ip, gagal in per_ip.items():
+        gagal.sort(key=lambda e: e.waktu)
+        terpadat = _jendela_terpadat(gagal, jendela)
+        if len(terpadat) >= ambang:
+            jalur_unik = len({e.jalur_tanpa_query for e in terpadat})
+            temuan.append(
+                TemuanPerilaku(
+                    ip=ip,
+                    jenis="Pemindaian",
+                    deskripsi=(
+                        f"{len(terpadat)} respons 404 dalam "
+                        f"{jendela_menit} menit "
+                        f"({jalur_unik} jalur berbeda, "
+                        f"{terpadat[0].waktu:%H:%M}–{terpadat[-1].waktu:%H:%M})"
+                    ),
+                    tingkat="tinggi",
+                    jumlah=len(terpadat),
+                    mulai=terpadat[0].waktu,
+                    selesai=terpadat[-1].waktu,
+                    contoh=terpadat[0].jalur_tanpa_query,
+                )
+            )
+    return temuan
+
+
+def deteksi_agen_mencurigakan(entri) -> list:
+    """Deteksi user-agent mencurigakan per entri: agen kosong (sedang),
+    atau agen yang mengandung nama alat pemindai yang dikenal (tinggi).
+    Mengembalikan satu ``TemuanPerilaku`` per entri yang cocok."""
+    temuan = []
+    for e in entri:
+        if not e.agen:
+            temuan.append(
+                TemuanPerilaku(
+                    ip=e.ip,
+                    jenis="UserAgent",
+                    deskripsi="User-Agent kosong — klien menyembunyikan identitasnya",
+                    tingkat="sedang",
+                    jumlah=1,
+                    mulai=e.waktu,
+                    selesai=e.waktu,
+                    contoh=e.jalur_tanpa_query,
+                )
+            )
+            continue
+        agen_kecil = e.agen.lower()
+        for alat in AGEN_MENCURIGAKAN:
+            if alat in agen_kecil:
+                temuan.append(
+                    TemuanPerilaku(
+                        ip=e.ip,
+                        jenis="UserAgent",
+                        deskripsi=(
+                            f"User-Agent menyerupai alat pemindai: {alat}"
+                        ),
+                        tingkat="tinggi",
+                        jumlah=1,
+                        mulai=e.waktu,
+                        selesai=e.waktu,
+                        contoh=e.jalur_tanpa_query,
+                    )
+                )
+                break
+    return temuan
