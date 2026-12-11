@@ -4,8 +4,12 @@
 membaca log akses web (Nginx/Apache) dan mendeteksi pola serangan —
 SQL injection, XSS, dan path traversal — serta perilaku mencurigakan
 yang baru terlihat dari agregasi antar-baris: brute-force login,
-pemindaian 404 massal, dan user-agent alat pemindai. Hasilnya
-diringkas per IP dan per hari, langsung dari log server sendiri.
+pemindaian 404 massal, dan user-agent alat pemindai. Setiap IP
+diberi skor risiko 0–100 beserta alasannya, ambang peringatan
+menandai IP mana yang harus ditindaklanjuti sekarang, dan hasilnya
+bisa dicetak sebagai laporan teks atau Markdown yang siap ditempel
+ke tiket tim. Hasilnya diringkas per IP dan per hari, langsung dari
+log server sendiri.
 Tanpa internet, tanpa server tambahan, tanpa dependensi:
 Python stdlib saja.
 
@@ -20,7 +24,11 @@ situs kecil, admin server, atau mahasiswa keamanan bisa memeriksa log
 mereka dalam hitungan detik. Serangan yang tidak kelihatan dari satu
 baris saja — misalnya satu IP yang mencoba masuk berkali-kali, atau
 menebak-nebak jalur yang tidak ada — ikut terdeteksi lewat agregasi
-perilaku antar-baris.
+perilaku antar-baris. Supaya daftar temuan yang panjang tidak perlu
+dibaca baris demi baris, tiap IP diringkas menjadi satu skor risiko
+0–100 dengan rincian komponennya, ambang peringatan menandai IP mana
+yang harus ditindaklanjuti hari ini dan mana yang bisa dipantau dulu,
+dan seluruh hasil bisa dicetak sebagai laporan teks atau Markdown.
 
 ## Instalasi
 
@@ -43,6 +51,8 @@ python3 -m pantaulog contoh/access.log
 
 ```bash
 pantaulog <berkas-log> [--json]
+pantaulog <berkas-log> --laporan [--laporan-md]
+pantaulog <berkas-log> [--ambang-kritis N] [--ambang-tinggi N]
 pantaulog --version
 ```
 
@@ -54,6 +64,10 @@ misalnya `cat /var/log/nginx/access.log | pantaulog -`.
 | --- | --- |
 | `pantaulog <berkas-log>` | Analisis log, tampilkan ringkasan + daftar temuan yang enak dibaca |
 | `pantaulog <berkas-log> --json` | Hasil yang sama sebagai JSON terstruktur (untuk diolah skrip lain) |
+| `pantaulog <berkas-log> --laporan` | Laporan teks lengkap: ringkasan, peringatan + saran, IP berisiko, ringkasan harian |
+| `pantaulog <berkas-log> --laporan-md` | Laporan yang sama dalam format Markdown (untuk ditempel ke issue/wiki) |
+| `pantaulog <berkas-log> --ambang-kritis N` | Skor minimal untuk peringatan kritis (bawaan 75) |
+| `pantaulog <berkas-log> --ambang-tinggi N` | Skor minimal untuk peringatan tinggi (bawaan 50) |
 | `pantaulog --version` | Tampilkan versi (`pantaulog 0.1.0`) |
 | `pantaulog -h` / `pantaulog --help` | Bantuan penggunaan |
 
@@ -156,6 +170,20 @@ Perilaku mencurigakan:
    User-Agent kosong — klien menyembunyikan identitasnya
    Contoh: /tentang
 
+Peringatan:
+- [TINGGI] IP 203.0.113.7 berisiko tinggi (skor 60)
+  Saran: Pantau IP ini, aktifkan rate limiting di jalur yang diserang, dan periksa log beberapa hari ke belakang.
+- [TINGGI] IP 198.51.100.77 berisiko tinggi (skor 50)
+  Saran: Pantau IP ini, aktifkan rate limiting di jalur yang diserang, dan periksa log beberapa hari ke belakang.
+- [TINGGI] IP 203.0.113.9 berisiko tinggi (skor 50)
+  Saran: Pantau IP ini, aktifkan rate limiting di jalur yang diserang, dan periksa log beberapa hari ke belakang.
+
+Skor risiko per IP:
+- 203.0.113.7: 60/100 (tinggi) — temuan_pola +30, perilaku +30
+- 198.51.100.77: 50/100 (tinggi) — perilaku +40, rasio_404 +10
+- 203.0.113.9: 50/100 (tinggi) — perilaku +45, rasio_gagal_masuk +5
+- 198.51.100.23: 5/100 (rendah) — perilaku +5
+
 Profil IP teratas:
 - 198.51.100.77: 12 permintaan, 0 temuan pola, perilaku: Pemindaian, 12 jalur unik (07:15–07:17)
 - 192.168.1.10: 6 permintaan, 0 temuan pola, perilaku: -, 5 jalur unik (07:10–07:45)
@@ -171,6 +199,62 @@ satu kali gagal masuk yang berjauhan, POST `/masuk` yang dijawab
 302 (biasanya justru berhasil), dan tiga respons 404 yang tersebar
 tidak melewati ambang mana pun.
 
+### Contoh keluaran Day-3 (`--laporan`)
+
+Perintah yang sama atas `contoh/perilaku.log`, dengan flag
+`--laporan`, mencetak laporan teks lengkap (bukan ringkasan biasa):
+
+```bash
+$ python3 -m pantaulog contoh/perilaku.log --laporan
+Laporan Analisis Log — contoh/perilaku.log
+Tanggal laporan: 2026-12-11
+Dibuat oleh PantauLog 0.1.0
+
+Ringkasan
+---------
+Total baris: 28 (28 entri, 0 baris rusak)
+IP unik: 5
+Temuan pola serangan: 2
+Perilaku mencurigakan: 5
+
+Peringatan (3)
+--------------
+1. [TINGGI] IP 203.0.113.7 berisiko tinggi (skor 60)
+   Skor 60/100 dari temuan_pola +30, perilaku +30.
+   Saran: Pantau IP ini, aktifkan rate limiting di jalur yang diserang, dan periksa log beberapa hari ke belakang.
+2. [TINGGI] IP 198.51.100.77 berisiko tinggi (skor 50)
+   Skor 50/100 dari perilaku +40, rasio_404 +10.
+   Saran: Pantau IP ini, aktifkan rate limiting di jalur yang diserang, dan periksa log beberapa hari ke belakang.
+3. [TINGGI] IP 203.0.113.9 berisiko tinggi (skor 50)
+   Skor 50/100 dari perilaku +45, rasio_gagal_masuk +5.
+   Saran: Pantau IP ini, aktifkan rate limiting di jalur yang diserang, dan periksa log beberapa hari ke belakang.
+
+IP berisiko teratas (4)
+-----------------------
+1. 203.0.113.7 — skor 60/100 (tinggi), 2 temuan pola, 2 perilaku [temuan_pola +30, perilaku +30]
+2. 198.51.100.77 — skor 50/100 (tinggi), 0 temuan pola, 1 perilaku [perilaku +40, rasio_404 +10]
+3. 203.0.113.9 — skor 50/100 (tinggi), 0 temuan pola, 1 perilaku [perilaku +45, rasio_gagal_masuk +5]
+4. 198.51.100.23 — skor 5/100 (rendah), 0 temuan pola, 1 perilaku [perilaku +5]
+
+Temuan per jenis: SQLi: 2
+Perilaku per jenis: BruteForce: 1, Pemindaian: 1, UserAgent: 3
+
+Ringkasan harian
+----------------
+- 2026-12-10: 28 entri, 2 temuan pola, 5 IP unik
+
+Catatan: skor risiko dihitung dari temuan pola, perilaku, dan rasio error per IP — lihat README PantauLog untuk rumusnya.
+```
+
+Kode keluar perintah di atas adalah `1` (ada temuan). Tiga
+peringatan tinggi muncul karena tiga IP mencapai ambang tinggi
+(skor 50): `203.0.113.7` (60), `198.51.100.77` (50), dan
+`203.0.113.9` (50). IP kelima, `192.168.1.10`, tidak muncul di
+daftar ini karena skornya 0 — pengguna normal tanpa temuan apa
+pun. Dengan `--laporan-md`, isi yang sama dicetak sebagai
+Markdown (judul `## Peringatan`, tabel IP berisiko), siap
+ditempel ke GitHub issue atau wiki tim.
+
 ## Aturan deteksi (Day-1)
 
 Day-1 memakai 20 aturan regex yang dicocokkan pada jalur permintaan
@@ -185,11 +269,14 @@ diberi tingkat `tinggi` atau `sedang`.
 | XSS | 7 | Tag `<script>` (termasuk bentuk entitas HTML `&lt;script`), event handler (`onerror=`, `onload=`, ...), skema `javascript:`, tag HTML ber-event-handler, `alert()`, `document.cookie` / `document.domain` |
 | Traversal | 5 | `../` dan `..\`, rangkaian `../` berulang, `/etc/passwd` / `/etc/shadow` / `/etc/hosts`, berkas sistem Windows (`win.ini`, `boot.ini`), traversal yang masih ter-encode (`%2e%2e`) |
 
-Yang **belum** dideteksi: ambang peringatan yang bisa diubah pengguna
-dan skor risiko gabungan per IP — itu bagian dari Day-3. Deteksi
-perilaku yang direncanakan di Day-1 (brute-force, pemindaian,
-user-agent mencurigakan) sudah dikerjakan di Day-2, lihat bagian
-berikutnya.
+Yang **belum** dideteksi: serangan yang pola barisnya belum ada di
+20 aturan di atas, misalnya percobaan login dengan kredensial
+bocor yang statusnya 200 (terlihat berhasil) — itu butuh korelasi
+dengan data lain, di luar cakupan log akses. Deteksi perilaku
+yang direncanakan di Day-1 (brute-force, pemindaian, user-agent
+mencurigakan) sudah dikerjakan di Day-2, dan skor risiko +
+ambang peringatan + laporan sudah dikerjakan di Day-3, lihat
+bagian berikutnya.
 
 ## Deteksi perilaku (Day-2)
 
@@ -267,13 +354,103 @@ menampilkan pesan "Log bersih" — tapi profil IP dan ringkasan
 harian tetap ditampilkan, karena keduanya tetap berguna sebagai
 gambaran lalu lintas.
 
+## Skor risiko per IP (Day-3)
+
+Daftar temuan yang panjang sulit dibaca sekilas, jadi tiap IP
+diringkas menjadi satu skor 0–100 beserta alasannya. Skor
+dihitung dari tiga komponen yang dijumlahkan, masing-masing
+dibatasi supaya satu jenis bukti tidak mendominasi sendirian:
+
+| Komponen | Poin | Batas komponen |
+| --- | --- | --- |
+| Temuan pola | tiap pola `tinggi` +15, `sedang` +8 | maksimal 45 |
+| Perilaku | BruteForce +45, Pemindaian +40, UserAgent `tinggi` +15, UserAgent `sedang` +5 | maksimal 70 |
+| Rasio error (bila IP membuat ≥ 5 permintaan) | > 50% respons 404: +10; > 50% respons 401/403: +5 | — |
+
+Skor akhir dibatasi 0–100. Batas tingkatnya:
+
+| Skor | Tingkat | Arti |
+| --- | --- | --- |
+| 0–24 | `rendah` | Lalu lintas biasa, tidak ada bukti serangan |
+| 25–49 | `sedang` | Ada sinyal, pantau dulu |
+| 50–74 | `tinggi` | Bukti serangan jelas, tindaklanjuti hari ini |
+| 75–100 | `kritis` | Serangan aktif, segera blokir atau periksa |
+
+Satu sesi perilaku yang jelas — satu brute-force atau satu
+pemindaian — sudah cukup untuk tingkat `tinggi` (45 atau 40 poin
+ditambah sedikit dari komponen lain). Tingkat `kritis` butuh
+bukti gabungan, misalnya perilaku ditambah temuan pola. Contoh
+dari `contoh/perilaku.log`: `203.0.113.7` mendapat 60 (2 pola
+tinggi = +30, ditambah nikto + sqlmap = +30), `198.51.100.77`
+mendapat 50 (pemindaian +40, rasio 404 +10), `203.0.113.9`
+mendapat 50 (brute-force +45, rasio gagal masuk +5), dan
+`198.51.100.23` hanya 5 (satu agen kosong).
+
+**Rincian selalu ditampilkan.** Setiap skor disertai komponen
+penyusunnya (`temuan_pola +30, perilaku +30`), di keluaran
+manusia, di `--json` (`skor_risiko[].rincian`), maupun di laporan
+— supaya skor bisa diaudit: pembaca melihat *mengapa* sebuah IP
+mendapat skor itu, bukan sekadar angkanya. IP tanpa temuan apa
+pun tetap masuk daftar dengan skor 0, supaya laporan lengkap.
+
+## Ambang peringatan (Day-3)
+
+Skor saja belum cukup: operator butuh tahu kapan harus bertindak
+*sekarang* dan kapan cukup memantau. Ambang mengubah skor
+menjadi peringatan yang bisa dibaca sekilas, masing-masing dengan
+saran tindakan dalam Bahasa Indonesia:
+
+| Peringatan | Nilai bawaan | Arti | Saran tindakan |
+| --- | --- | --- | --- |
+| Kritis | skor ≥ 75 | Serangan aktif dengan bukti gabungan | Blokir IP di firewall/WAF, periksa log beberapa hari ke belakang apakah ada data yang bocor, dan ganti kredensial yang mungkin terekspos |
+| Tinggi | skor ≥ 50 | Satu serangan perilaku yang jelas atau beberapa bukti pola | Pantau IP ini, aktifkan rate limiting di jalur yang diserang, dan periksa log beberapa hari ke belakang |
+| Agregat | total temuan pola ≥ 20 | Volume serangan sedang tinggi, walau tersebar di banyak IP | Periksa apakah temuan berasal dari sedikit IP (blokir) atau banyak IP (kemungkinan serangan terdistribusi — naikkan ambang WAF) |
+
+Peringatan ditampilkan paling kritis dulu, lalu tinggi, lalu
+agregat — supaya yang paling mendesak selalu terbaca pertama.
+Dalam contoh `contoh/perilaku.log`, tidak ada IP yang mencapai
+75, jadi ketiganya muncul sebagai peringatan `tinggi`, dan tidak
+ada peringatan agregat karena total temuan pola baru 2.
+
+**Mengubah ambang** lewat flag CLI, tanpa mengubah kode:
+
+```bash
+pantaulog contoh/perilaku.log --ambang-tinggi 40 --ambang-kritis 60
+```
+
+Dengan ambang di atas, `203.0.113.7` (skor 60) naik menjadi
+peringatan kritis. Flag ini berlaku untuk keluaran manusia,
+`--json`, maupun `--laporan`/`--laporan-md`. Nilai bawaan 75/50
+dipilih supaya laporan contoh memberi sinyal yang masuk akal —
+bukan supaya semua IP terlihat berbahaya.
+
+## Laporan (Day-3)
+
+`--laporan` mencetak laporan teks lengkap dan `--laporan-md`
+mencetak laporan Markdown — keduanya dirender dari dict
+terstruktur yang sama (`cli.ringkasan()`, sama dengan yang
+dipakai `--json`), jadi isinya tidak pernah berbeda:
+
+- **Teks** (`--laporan`) — teks polos, cocok untuk terminal,
+  email, atau ditempel ke chat.
+- **Markdown** (`--laporan-md`) — judul `##`, tabel IP berisiko,
+  dan daftar ringkasan harian; cocok untuk ditempel ke GitHub
+  issue, wiki, atau dokumen tim.
+
+Laporan memuat: ringkasan (total baris, IP unik, temuan pola dan
+perilaku), daftar peringatan beserta sarannya, 5 IP berisiko
+teratas beserta rincian skornya, temuan per jenis, dan ringkasan
+harian. Bila dipakai bersama `--laporan` atau `--laporan-md`,
+`--json` diabaikan. Contoh lengkapnya ada di
+[Contoh keluaran Day-3](#contoh-keluaran-day-3--laporan).
+
 ## Menjalankan test
 
 ```bash
 python3 -m unittest discover -s tests
 ```
 
-51 test lolos (26 dari Day-1 + 25 baru dari Day-2), antara lain:
+75 test lolos (26 dari Day-1 + 25 dari Day-2 + 24 baru dari Day-3), antara lain:
 
 - Parser: baris valid diurai ke field yang benar (IP, waktu + zona,
   metode, jalur, status, ukuran, perujuk, agen); baris rusak
@@ -295,6 +472,16 @@ python3 -m unittest discover -s tests
   hitungan tangan atas `contoh/perilaku.log` (28 entri, 5 IP unik,
   ringkasan 2026-12-10: 28 entri, 2 temuan SQLi, 5 IP unik,
   perilaku BruteForce 1 / Pemindaian 1 / UserAgent 3).
+- Risiko + ambang + laporan (24 test): skor `contoh/perilaku.log`
+  cocok hitungan tangan (203.0.113.7 = 60, 198.51.100.77 = 50,
+  203.0.113.9 = 50, 198.51.100.23 = 5, 192.168.1.10 = 0, terurut
+  skor tertinggi dulu); batas bawah tiap tingkat 25/50/75; skor
+  tidak pernah melebihi 100; ambang bawaan 75/50 memicu 3
+  peringatan tinggi pada contoh, ambang 60/40 menaikkan
+  203.0.113.7 menjadi kritis, dan ambang agregat 20 memicu
+  peringatan bila total temuan pola mencapai 20; laporan teks dan
+  Markdown memuat peringatan, skor beserta rinciannya, dan
+  ringkasan harian dari dict yang sama.
 
 ## Status Day-1
 
@@ -316,13 +503,21 @@ python3 -m unittest discover -s tests
 - [x] Contoh log perilaku (`contoh/perilaku.log`, 28 entri)
 - [x] README lengkap Day-2
 
+## Status Day-3
+
+- [x] Skor risiko gabungan per IP (0–100 + tingkat rendah-sedang-tinggi-kritis, rincian komponen selalu ditampilkan)
+- [x] Ambang peringatan (kritis/tinggi/agregat) + saran tindakan, bisa diubah lewat `--ambang-kritis`/`--ambang-tinggi`
+- [x] Laporan analisis log (teks polos + Markdown dari dict yang sama)
+- [x] CLI tampilkan skor + peringatan + flag `--laporan`/`--laporan-md` + `--ambang-kritis`/`--ambang-tinggi`
+- [x] Unit test risiko + ambang + laporan (24 test baru; total 75 test lolos)
+- [x] README lengkap Day-3
+
 Versi saat ini: **0.1.0** (konsisten di `pyproject.toml`,
 `pantaulog/__init__.py`, dan `pantaulog --version`). Versi sengaja
 tetap 0.1.0 — v0.2.0 baru dipakai di Day-4 final, sesuai roadmap.
 
 ## Rencana selanjutnya (bukan janji)
 
-- **Day-3** — Ambang peringatan + skor risiko per IP + laporan.
 - **Day-4** — Mode pantau berkala + ekspor CSV + docs final v0.2.0.
 
 ## Lisensi
