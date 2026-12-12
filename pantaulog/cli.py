@@ -5,6 +5,7 @@ Penggunaan::
     pantaulog <berkas-log> [--json]
     pantaulog <berkas-log> --laporan
     pantaulog <berkas-log> --laporan-md
+    pantaulog <berkas-log> --pantau 60
     pantaulog --version
 
 ``<berkas-log>`` adalah berkas log akses format gabungan Nginx/Apache;
@@ -18,11 +19,29 @@ sama dengan ``--json``). ``--ambang-kritis`` dan ``--ambang-tinggi``
 menimpa nilai bawaan ambang peringatan (75 dan 50); bila dipakai
 bersama ``--laporan`` atau ``--laporan-md``, ``--json`` diabaikan.
 
-Kode keluar:
+``--pantau DETIK`` mengawasi berkas yang terus bertambah: tiap DETIK
+baris baru dibaca dan hanya temuan baru yang ditampilkan (perilaku dan
+peringatan dilaporkan sekali saat pertama terdeteksi). Bawaan mulai
+dari ujung berkas — pakai ``--dari-awal`` untuk menganalisis isi lama
+dulu. ``--putaran N`` membatasi sampai N putaran (berguna untuk cron);
+tanpa itu, pantau berjalan sampai Ctrl-C. ``--laporan``/``--laporan-md``
+diabaikan di mode pantau; pakai ``--json`` untuk satu baris JSON per
+putaran.
+
+``--csv AWALAN`` menulis tiga berkas CSV: ``AWALAN-temuan.csv``,
+``AWALAN-perilaku.csv``, dan ``AWALAN-ip.csv`` (semua IP beserta skor
+risikonya). Di mode pantau, CSV ditulis ulang tiap putaran dengan data
+kumulatif. Pesan konfirmasi CSV ditulis ke stderr supaya tidak
+mengotori keluaran ``--json``.
+
+Kode keluar (mode sekali jalan):
 
 - ``0`` — log bersih, tidak ada temuan;
 - ``1`` — ada temuan pola serangan atau perilaku mencurigakan;
 - ``2`` — error pemakaian (argumen salah, berkas tidak bisa dibaca).
+
+Mode pantau selalu keluar dengan kode ``0`` (ia monitor, bukan
+pemeriksaan sekali jalan).
 """
 
 from __future__ import annotations
@@ -32,14 +51,15 @@ import json
 import sys
 from collections import Counter
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime
 
 from . import __version__
 from .agregasi import agregasi_per_ip, ringkasan_harian
 from .ambang import AMBANG_BAWAAN, Ambang, periksa_ambang
 from .deteksi import analisis
+from .ekspor import ekspor_semua
 from .laporan import render_markdown, render_teks
-from .parser import baca_log
+from .parser import HasilBaca, baca_log
 from .perilaku import analisis_perilaku
 from .risiko import skor_semua_ip
 
@@ -95,6 +115,40 @@ def bangun_parser() -> argparse.ArgumentParser:
         help="skor minimal untuk peringatan tinggi (bawaan 50)",
     )
     parser.add_argument(
+        "--pantau",
+        type=int,
+        default=None,
+        metavar="DETIK",
+        help=(
+            "pantau berkas secara berkala tiap DETIK dan laporkan hanya "
+            "temuan baru (berhenti dengan Ctrl-C)"
+        ),
+    )
+    parser.add_argument(
+        "--putaran",
+        type=int,
+        default=None,
+        metavar="N",
+        help="di mode pantau, berhenti setelah N putaran",
+    )
+    parser.add_argument(
+        "--dari-awal",
+        action="store_true",
+        help=(
+            "di mode pantau, analisis isi log lama dulu (bawaan: hanya "
+            "baris baru sejak pemantauan dimulai)"
+        ),
+    )
+    parser.add_argument(
+        "--csv",
+        default=None,
+        metavar="AWALAN",
+        help=(
+            "tulis tiga CSV: AWALAN-temuan.csv, AWALAN-perilaku.csv, "
+            "AWALAN-ip.csv (di mode pantau ditulis ulang tiap putaran)"
+        ),
+    )
+    parser.add_argument(
         "--version",
         action="version",
         version=f"pantaulog {__version__}",
@@ -102,22 +156,162 @@ def bangun_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _hitung_ambang(argumen) -> Ambang:
+    """Bangun ``Ambang`` dari flag --ambang-kritis/--ambang-tinggi."""
+    if (
+        argumen.ambang_kritis is not None
+        or argumen.ambang_tinggi is not None
+    ):
+        return replace(
+            AMBANG_BAWAAN,
+            skor_kritis=(
+                argumen.ambang_kritis
+                if argumen.ambang_kritis is not None
+                else AMBANG_BAWAAN.skor_kritis
+            ),
+            skor_tinggi=(
+                argumen.ambang_tinggi
+                if argumen.ambang_tinggi is not None
+                else AMBANG_BAWAAN.skor_tinggi
+            ),
+        )
+    return AMBANG_BAWAAN
+
+
+def _jalankan_pantau(argumen, ambang) -> int:
+    """Jalankan mode pantau berkala. Selalu mengembalikan 0."""
+    from .pantau import pantau
+
+    if argumen.laporan or argumen.laporan_md:
+        print(
+            "pantaulog: --laporan/--laporan-md diabaikan di mode pantau "
+            "(pakai --json untuk satu baris JSON per putaran).",
+            file=sys.stderr,
+        )
+    sudah_perilaku = set()
+    sudah_peringatan = set()
+    rusak_total = 0
+
+    def tangani(putaran, entri_baru, rusak_baru, semua_entri, rotasi):
+        nonlocal rusak_total
+        if rotasi:
+            rusak_total = 0
+        rusak_total += rusak_baru
+        temuan_semua = analisis(semua_entri)
+        perilaku_semua = analisis_perilaku(semua_entri)
+        entri_baru_set = set(entri_baru)
+        temuan_baru = [t for t in temuan_semua if t.entri in entri_baru_set]
+        perilaku_baru = []
+        for p in perilaku_semua:
+            kunci = (p.jenis, p.ip, p.mulai.isoformat())
+            if kunci not in sudah_perilaku:
+                sudah_perilaku.add(kunci)
+                perilaku_baru.append(p)
+        hasil_baca = HasilBaca(entri=list(semua_entri), baris_rusak=rusak_total)
+        data = ringkasan(
+            hasil_baca,
+            temuan_semua,
+            perilaku_semua,
+            berkas=argumen.berkas_log,
+            ambang=ambang,
+        )
+        peringatan_baru = []
+        for p in data["peringatan"]:
+            kunci = (p["tingkat"], p["ip"], p["judul"])
+            if kunci not in sudah_peringatan:
+                sudah_peringatan.add(kunci)
+                peringatan_baru.append(p)
+        sekarang = datetime.now().strftime("%H:%M:%S")
+        if argumen.csv:
+            profil = agregasi_per_ip(
+                semua_entri, temuan_semua, perilaku_semua
+            )
+            skor_list = skor_semua_ip(profil, temuan_semua, perilaku_semua)
+            ditulis = ekspor_semua(
+                data, profil, skor_list, argumen.csv
+            )
+            print(
+                "pantaulog: CSV diperbarui: " + ", ".join(ditulis),
+                file=sys.stderr,
+            )
+        if argumen.json:
+            print(json.dumps(data, ensure_ascii=False))
+            return
+        print(
+            f"[PantauLog] Putaran {putaran} — {sekarang} — "
+            f"{len(entri_baru)} entri baru "
+            f"(total {len(semua_entri)}), {rusak_baru} baris rusak"
+        )
+        if rotasi:
+            print("  (log dirotasi — mulai dari awal berkas baru)")
+        for temuan in temuan_baru:
+            print(
+                f"  [{temuan.entri.waktu:%H:%M:%S}] {temuan.entri.ip} — "
+                f"{temuan.jenis} ({temuan.tingkat})"
+            )
+            print(f"    {temuan.entri.jalur}")
+        for p in perilaku_baru:
+            print(
+                f"  Perilaku baru: {p.ip} — {p.jenis} ({p.tingkat}): "
+                f"{p.deskripsi}"
+            )
+        for p in peringatan_baru:
+            print(
+                f"  Peringatan baru: [{p['tingkat'].upper()}] {p['judul']}"
+            )
+            print(f"    Saran: {p['saran']}")
+
+    try:
+        pantau(
+            argumen.berkas_log,
+            argumen.pantau,
+            tangani,
+            maks_putaran=argumen.putaran,
+            dari_awal=argumen.dari_awal,
+        )
+    except FileNotFoundError:
+        print(
+            f"pantaulog: berkas '{argumen.berkas_log}' tidak ditemukan.",
+            file=sys.stderr,
+        )
+        return 2
+    except OSError as galat:
+        print(
+            f"pantaulog: tidak bisa membaca '{argumen.berkas_log}': {galat}.",
+            file=sys.stderr,
+        )
+        return 2
+    print("Pemantauan dihentikan.", file=sys.stderr)
+    return 0
+
+
 def ringkasan(
-    hasil_baca, temuan, perilaku=(), berkas=None, ambang=None
+    hasil_baca,
+    temuan,
+    perilaku=(),
+    berkas=None,
+    ambang=None,
+    profil=None,
+    skor_list=None,
 ) -> dict:
     """Rangkum hasil baca + temuan + temuan perilaku menjadi dict terstruktur.
 
     Dipakai bersama oleh keluaran manusia dan ``--json`` supaya kedua
     format tidak pernah berbeda isinya. ``ambang`` adalah ``Ambang``
     dari ``ambang.py``; bila tidak diisi, dipakai nilai bawaan.
+    ``profil`` dan ``skor_list`` boleh dipasok pemanggil (mis. CLI yang
+    sudah menghitungnya untuk ekspor CSV) supaya tidak dihitung dua
+    kali; bila tidak diisi, dihitung di sini.
     """
     ambang = ambang or AMBANG_BAWAAN
     per_jenis = Counter(t.jenis for t in temuan)
     per_ip = Counter(t.entri.ip for t in temuan)
     per_jenis_perilaku = Counter(p.jenis for p in perilaku)
-    profil = agregasi_per_ip(hasil_baca.entri, temuan, perilaku)
+    if profil is None:
+        profil = agregasi_per_ip(hasil_baca.entri, temuan, perilaku)
     harian = ringkasan_harian(hasil_baca.entri, temuan, perilaku)
-    skor_list = skor_semua_ip(profil, temuan, perilaku)
+    if skor_list is None:
+        skor_list = skor_semua_ip(profil, temuan, perilaku)
     peringatan = periksa_ambang(skor_list, len(temuan), ambang)
     profil_teratas = sorted(
         profil.values(),
@@ -325,6 +519,15 @@ def main(argv=None) -> int:
     argumen = parser.parse_args(argv)
     if argumen.berkas_log is None:
         parser.error("berkas log wajib diisi (atau gunakan --version)")
+    if argumen.pantau is not None and argumen.pantau <= 0:
+        parser.error("--pantau butuh jumlah detik > 0")
+    if argumen.putaran is not None and argumen.putaran <= 0:
+        parser.error("--putaran butuh jumlah putaran > 0")
+    if argumen.putaran is not None and argumen.pantau is None:
+        parser.error("--putaran hanya dipakai bersama --pantau")
+    ambang = _hitung_ambang(argumen)
+    if argumen.pantau is not None:
+        return _jalankan_pantau(argumen, ambang)
     try:
         hasil_baca = baca_log(argumen.berkas_log)
     except FileNotFoundError:
@@ -341,27 +544,23 @@ def main(argv=None) -> int:
         return 2
     temuan = analisis(hasil_baca.entri)
     perilaku = analisis_perilaku(hasil_baca.entri)
-    ambang = AMBANG_BAWAAN
-    if (
-        argumen.ambang_kritis is not None
-        or argumen.ambang_tinggi is not None
-    ):
-        ambang = replace(
-            AMBANG_BAWAAN,
-            skor_kritis=(
-                argumen.ambang_kritis
-                if argumen.ambang_kritis is not None
-                else AMBANG_BAWAAN.skor_kritis
-            ),
-            skor_tinggi=(
-                argumen.ambang_tinggi
-                if argumen.ambang_tinggi is not None
-                else AMBANG_BAWAAN.skor_tinggi
-            ),
-        )
+    profil = agregasi_per_ip(hasil_baca.entri, temuan, perilaku)
+    skor_list = skor_semua_ip(profil, temuan, perilaku)
     data = ringkasan(
-        hasil_baca, temuan, perilaku, berkas=argumen.berkas_log, ambang=ambang
+        hasil_baca,
+        temuan,
+        perilaku,
+        berkas=argumen.berkas_log,
+        ambang=ambang,
+        profil=profil,
+        skor_list=skor_list,
     )
+    if argumen.csv:
+        ditulis = ekspor_semua(data, profil, skor_list, argumen.csv)
+        print(
+            "pantaulog: CSV ditulis: " + ", ".join(ditulis),
+            file=sys.stderr,
+        )
     if argumen.laporan:
         print(render_teks(data))
     elif argumen.laporan_md:
