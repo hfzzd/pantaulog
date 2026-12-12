@@ -8,7 +8,9 @@ pemindaian 404 massal, dan user-agent alat pemindai. Setiap IP
 diberi skor risiko 0–100 beserta alasannya, ambang peringatan
 menandai IP mana yang harus ditindaklanjuti sekarang, dan hasilnya
 bisa dicetak sebagai laporan teks atau Markdown yang siap ditempel
-ke tiket tim. Hasilnya diringkas per IP dan per hari, langsung dari
+ke tiket tim, dipantau berkala langsung dari berkas log yang terus
+bertambah, atau diekspor ke CSV untuk diolah lebih lanjut.
+Hasilnya diringkas per IP dan per hari, langsung dari
 log server sendiri.
 Tanpa internet, tanpa server tambahan, tanpa dependensi:
 Python stdlib saja.
@@ -29,6 +31,11 @@ dibaca baris demi baris, tiap IP diringkas menjadi satu skor risiko
 0–100 dengan rincian komponennya, ambang peringatan menandai IP mana
 yang harus ditindaklanjuti hari ini dan mana yang bisa dipantau dulu,
 dan seluruh hasil bisa dicetak sebagai laporan teks atau Markdown.
+Untuk serangan yang sedang berjalan, analisis sekali jalan saja
+tidak cukup: PantauLog juga bisa memantau berkas log secara
+berkala dan melaporkan hanya entri baru di tiap putaran, serta
+mengekspor temuan, perilaku, dan profil IP ke CSV supaya bisa
+diolah di spreadsheet atau skrip lain.
 
 ## Instalasi
 
@@ -53,6 +60,8 @@ python3 -m pantaulog contoh/access.log
 pantaulog <berkas-log> [--json]
 pantaulog <berkas-log> --laporan [--laporan-md]
 pantaulog <berkas-log> [--ambang-kritis N] [--ambang-tinggi N]
+pantaulog <berkas-log> --pantau DETIK [--putaran N] [--dari-awal]
+pantaulog <berkas-log> --csv AWALAN
 pantaulog --version
 ```
 
@@ -68,7 +77,11 @@ misalnya `cat /var/log/nginx/access.log | pantaulog -`.
 | `pantaulog <berkas-log> --laporan-md` | Laporan yang sama dalam format Markdown (untuk ditempel ke issue/wiki) |
 | `pantaulog <berkas-log> --ambang-kritis N` | Skor minimal untuk peringatan kritis (bawaan 75) |
 | `pantaulog <berkas-log> --ambang-tinggi N` | Skor minimal untuk peringatan tinggi (bawaan 50) |
-| `pantaulog --version` | Tampilkan versi (`pantaulog 0.1.0`) |
+| `pantaulog <berkas-log> --pantau DETIK` | Pantau berkas log berkala tiap DETIK detik, laporkan hanya entri baru per putaran (seperti `tail -f`) |
+| `pantaulog <berkas-log> --putaran N` | Berhenti setelah N putaran — dipakai untuk cron (butuh `--pantau`) |
+| `pantaulog <berkas-log> --dari-awal` | Di mode pantau, baca isi lama dari awal berkas (bawaan: mulai dari ujung berkas) |
+| `pantaulog <berkas-log> --csv AWALAN` | Ekspor temuan, perilaku, dan profil IP ke `AWALAN-temuan.csv`, `AWALAN-perilaku.csv`, `AWALAN-ip.csv` |
+| `pantaulog --version` | Tampilkan versi (`pantaulog 0.2.0`) |
 | `pantaulog -h` / `pantaulog --help` | Bantuan penggunaan |
 
 Kode keluar:
@@ -79,6 +92,10 @@ Kode keluar:
 | `1` | Ada temuan pola serangan atau perilaku mencurigakan |
 | `2` | Error pemakaian (argumen salah, berkas tidak bisa dibaca) |
 
+Di mode pantau (`--pantau`), kode keluar selalu `0` — putaran
+berhenti karena `--putaran` habis atau Ctrl-C bukan error, dan
+temuan baru dilaporkan di tiap putaran, bukan lewat kode keluar.
+
 ## Contoh keluaran
 
 Perintah berikut dijalankan atas `contoh/access.log` (11 baris: 10 entri
@@ -86,7 +103,7 @@ valid + 1 baris rusak yang sengaja disisipkan):
 
 ```bash
 $ python3 -m pantaulog contoh/access.log
-PantauLog 0.1.0 — hasil analisis: contoh/access.log
+PantauLog 0.2.0 — hasil analisis: contoh/access.log
 Total baris: 11 (10 entri, 1 baris rusak)
 Temuan: 8 (SQLi: 4, Traversal: 2, XSS: 2)
 IP paling mencurigakan: 203.0.113.7 (8)
@@ -139,7 +156,7 @@ user-agent alat pemindai):
 
 ```bash
 $ python3 -m pantaulog contoh/perilaku.log
-PantauLog 0.1.0 — hasil analisis: contoh/perilaku.log
+PantauLog 0.2.0 — hasil analisis: contoh/perilaku.log
 Total baris: 28 (28 entri, 0 baris rusak)
 Temuan: 2 (SQLi: 2)
 IP paling mencurigakan: 203.0.113.7 (2)
@@ -208,7 +225,7 @@ Perintah yang sama atas `contoh/perilaku.log`, dengan flag
 $ python3 -m pantaulog contoh/perilaku.log --laporan
 Laporan Analisis Log — contoh/perilaku.log
 Tanggal laporan: 2026-12-11
-Dibuat oleh PantauLog 0.1.0
+Dibuat oleh PantauLog 0.2.0
 
 Ringkasan
 ---------
@@ -254,6 +271,66 @@ daftar ini karena skornya 0 — pengguna normal tanpa temuan apa
 pun. Dengan `--laporan-md`, isi yang sama dicetak sebagai
 Markdown (judul `## Peringatan`, tabel IP berisiko), siap
 ditempel ke GitHub issue atau wiki tim.
+
+### Contoh keluaran Day-4 (mode pantau + ekspor CSV)
+
+Perintah berikut dijalankan atas `contoh/perilaku.log`, dengan flag
+`--pantau 1 --putaran 1 --dari-awal` — satu putaran, membaca isi
+lama dari awal berkas:
+
+```bash
+$ python3 -m pantaulog contoh/perilaku.log --pantau 1 --putaran 1 --dari-awal
+[PantauLog] Putaran 1 — 06:12:55 — 28 entri baru (total 28), 0 baris rusak
+  [07:20:05] 203.0.113.7 — SQLi (tinggi)
+    /produk?id=1%20UNION%20SELECT%20username,password%20FROM%20users
+  [07:20:05] 203.0.113.7 — SQLi (tinggi)
+    /produk?id=1%20UNION%20SELECT%20username,password%20FROM%20users
+  Perilaku baru: 203.0.113.9 — BruteForce (tinggi): 6 kali gagal masuk dalam 10 menit (07:11–07:14)
+  Perilaku baru: 198.51.100.77 — Pemindaian (tinggi): 12 respons 404 dalam 5 menit (12 jalur berbeda, 07:15–07:17)
+  Perilaku baru: 203.0.113.7 — UserAgent (tinggi): User-Agent menyerupai alat pemindai: nikto
+  Perilaku baru: 203.0.113.7 — UserAgent (tinggi): User-Agent menyerupai alat pemindai: sqlmap
+  Perilaku baru: 198.51.100.23 — UserAgent (sedang): User-Agent kosong — klien menyembunyikan identitasnya
+  Peringatan baru: [TINGGI] IP 203.0.113.7 berisiko tinggi (skor 60)
+    Saran: Pantau IP ini, aktifkan rate limiting di jalur yang diserang, dan periksa log beberapa hari ke belakang.
+  Peringatan baru: [TINGGI] IP 198.51.100.77 berisiko tinggi (skor 50)
+    Saran: Pantau IP ini, aktifkan rate limiting di jalur yang diserang, dan periksa log beberapa hari ke belakang.
+  Peringatan baru: [TINGGI] IP 203.0.113.9 berisiko tinggi (skor 50)
+    Saran: Pantau IP ini, aktifkan rate limiting di jalur yang diserang, dan periksa log beberapa hari ke belakang.
+```
+
+Kode keluar perintah di atas adalah `0`. Perhatikan bedanya
+dengan analisis sekali jalan: hanya entri **baru** yang
+ditampilkan, dan perilaku serta peringatan yang sudah pernah
+dilaporkan tidak diulang di putaran berikutnya — putaran kedua
+atas berkas yang sama menampilkan `0 entri baru` dan tidak
+menampilkan apa-apa lagi.
+
+Dengan `--csv /tmp/y`, perintah yang sama atas
+`contoh/perilaku.log` menulis tiga berkas (pesan konfirmasi
+`pantaulog: CSV ditulis: ...` dikirim ke stderr):
+
+```csv
+# /tmp/y-temuan.csv — header + 2 baris
+waktu,ip,jenis,tingkat,jalur,pola,deskripsi
+2026-12-10T07:20:05+07:00,203.0.113.7,SQLi,tinggi,"/produk?id=1%20UNION%20SELECT%20username,password%20FROM%20users",UNION SELECT,UNION SELECT — mencoba menggabungkan hasil query lain
+2026-12-10T07:20:05+07:00,203.0.113.7,SQLi,tinggi,"/produk?id=1%20UNION%20SELECT%20username,password%20FROM%20users","SELECT username,password FROM users",SELECT ... FROM — mencoba membaca tabel lain
+
+# /tmp/y-perilaku.csv — header + 5 baris
+mulai,selesai,ip,jenis,tingkat,jumlah,contoh,deskripsi
+2026-12-10T07:11:00+07:00,2026-12-10T07:14:02+07:00,203.0.113.9,BruteForce,tinggi,6,/masuk,6 kali gagal masuk dalam 10 menit (07:11–07:14)
+2026-12-10T07:15:00+07:00,2026-12-10T07:17:30+07:00,198.51.100.77,Pemindaian,tinggi,12,/wp-admin,"12 respons 404 dalam 5 menit (12 jalur berbeda, 07:15–07:17)"
+2026-12-10T07:20:00+07:00,2026-12-10T07:20:00+07:00,203.0.113.7,UserAgent,tinggi,1,/,User-Agent menyerupai alat pemindai: nikto
+2026-12-10T07:20:05+07:00,2026-12-10T07:20:05+07:00,203.0.113.7,UserAgent,tinggi,1,/produk,User-Agent menyerupai alat pemindai: sqlmap
+2026-12-10T07:21:00+07:00,2026-12-10T07:21:00+07:00,198.51.100.23,UserAgent,sedang,1,/tentang,User-Agent kosong — klien menyembunyikan identitasnya
+
+# /tmp/y-ip.csv — header + 5 baris (semua IP, urut total permintaan menurun)
+ip,total_permintaan,temuan_total,perilaku,agen_unik,jalur_unik,pertama,terakhir,skor_risiko,tingkat_risiko
+198.51.100.77,12,0,Pemindaian,1,12,2026-12-10T07:15:00+07:00,2026-12-10T07:17:30+07:00,50,tinggi
+192.168.1.10,6,0,,1,5,2026-12-10T07:10:00+07:00,2026-12-10T07:45:00+07:00,0,rendah
+203.0.113.9,6,0,BruteForce,1,1,2026-12-10T07:11:00+07:00,2026-12-10T07:14:02+07:00,50,tinggi
+203.0.113.7,2,2,UserAgent,2,2,2026-12-10T07:20:00+07:00,2026-12-10T07:20:05+07:00,60,tinggi
+198.51.100.23,2,0,UserAgent,1,2,2026-12-10T07:21:00+07:00,2026-12-10T07:21:05+07:00,5,rendah
+```
 
 ## Aturan deteksi (Day-1)
 
@@ -444,13 +521,85 @@ harian. Bila dipakai bersama `--laporan` atau `--laporan-md`,
 `--json` diabaikan. Contoh lengkapnya ada di
 [Contoh keluaran Day-3](#contoh-keluaran-day-3--laporan).
 
+## Mode pantau berkala (Day-4)
+
+Analisis sekali jalan membaca berkas sampai habis lalu berhenti.
+Mode pantau (`--pantau DETIK`) justru menunggu: tiap putaran ia
+membaca hanya baris yang baru ditambahkan sejak putaran
+sebelumnya, lalu tidur DETIK detik sebelum putaran berikutnya —
+seperti `tail -f`, tapi dengan deteksi lengkap di tiap putaran.
+
+**Bawaan: mulai dari ujung berkas.** Tanpa `--dari-awal`,
+pantau mulai dari akhir berkas, jadi isi lama tidak dilaporkan
+lagi — yang dilaporkan hanya lalu lintas yang masuk setelah
+pantau dinyalakan. Dengan `--dari-awal`, isi lama dibaca dulu
+sekali di putaran pertama (berguna untuk sekali periksa isi
+berkas yang sudah ada), lalu putaran berikutnya hanya membaca
+baris baru.
+
+**Rotasi log dikenali.** Bila berkas log dirotasi (misalnya
+oleh logrotate: berkas lama diganti berkas baru dengan inode
+berbeda, atau ukurannya mengecil karena ditulis ulang), pantau
+mendeteksinya dan mulai membaca dari awal berkas baru — tidak
+ada entri baru yang terlewat, dan tidak ada entri lama yang
+dibaca dua kali. Akumulasi entri direset saat rotasi, karena
+entri lama sudah tidak relevan dengan berkas yang baru.
+
+**Perilaku dan peringatan didedup per putaran.** Temuan pola
+baru ditampilkan apa adanya di tiap putaran. Perilaku dan
+peringatan didedup dengan kuncinya — perilaku dengan kunci
+(jenis, IP, waktu mulai), peringatan dengan kunci (tingkat, IP,
+judul) — sehingga perilaku yang sama tidak dilaporkan ulang di
+putaran berikutnya, walau entri-entri penyusunnya masih ada di
+akumulasi. Baru dilaporkan lagi bila muncul perilaku atau
+peringatan yang benar-benar baru.
+
+**Untuk cron: `--putaran N`.** Tanpa `--putaran`, pantau jalan
+terus sampai dihentikan dengan Ctrl-C (berhenti tenang, tanpa
+jejak exception). Dengan `--putaran N`, pantau berhenti sendiri
+setelah N putaran — cocok dipanggil berkala dari cron, misalnya
+tiap 5 menit dengan `--pantau 60 --putaran 5`, tanpa proses yang
+tertinggal. `--putaran` wajib dipakai bersama `--pantau`;
+`--pantau` harus lebih dari 0 detik.
+
+**`--json` dan `--laporan` di mode pantau.** Dengan `--json`,
+tiap putaran mencetak satu baris JSON ringkasan penuh (temuan
+baru, perilaku baru, peringatan baru) — mudah diolah skrip lain.
+`--laporan` dan `--laporan-md` diabaikan di mode pantau, dengan
+catatan di stderr, karena laporan adalah ringkasan sekali jalan,
+bukan aliran putaran.
+
+**Kode keluar selalu 0** di mode pantau — berhentinya putaran
+(batas `--putaran` habis atau Ctrl-C) bukan error, dan temuan
+baru sudah dilaporkan di tiap putaran.
+
+## Ekspor CSV (Day-4)
+
+`--csv AWALAN` menulis tiga berkas CSV (UTF-8, header selalu
+ada walau tidak ada baris data) yang bisa dibuka di spreadsheet
+atau diolah skrip lain:
+
+| Berkas | Isi | Kolom |
+| --- | --- | --- |
+| `AWALAN-temuan.csv` | Satu baris per temuan pola serangan | `waktu, ip, jenis, tingkat, jalur, pola, deskripsi` |
+| `AWALAN-perilaku.csv` | Satu baris per perilaku mencurigakan | `mulai, selesai, ip, jenis, tingkat, jumlah, contoh, deskripsi` |
+| `AWALAN-ip.csv` | Satu baris per IP (semua IP, diurutkan total permintaan menurun) | `ip, total_permintaan, temuan_total, perilaku, agen_unik, jalur_unik, pertama, terakhir, skor_risiko, tingkat_risiko` |
+
+Di mode sekali jalan, CSV ditulis sekali dari hasil analisis
+penuh. Di mode pantau, ketiga berkas **ditulis ulang tiap
+putaran** dari akumulasi terbaru — jadi berkas CSV selalu
+mencerminkan keadaan terakhir yang dipantau, bukan menumpuk
+baris lama. Pesan konfirmasi (`pantaulog: CSV ditulis: ...`)
+dikirim ke **stderr**, supaya keluaran `--json` di stdout tetap
+bersih dan bisa di-parse.
+
 ## Menjalankan test
 
 ```bash
 python3 -m unittest discover -s tests
 ```
 
-75 test lolos (26 dari Day-1 + 25 dari Day-2 + 24 baru dari Day-3), antara lain:
+93 test lolos (26 dari Day-1 + 25 dari Day-2 + 24 dari Day-3 + 18 baru dari Day-4), antara lain:
 
 - Parser: baris valid diurai ke field yang benar (IP, waktu + zona,
   metode, jalur, status, ukuran, perujuk, agen); baris rusak
@@ -482,6 +631,18 @@ python3 -m unittest discover -s tests
   peringatan bila total temuan pola mencapai 20; laporan teks dan
   Markdown memuat peringatan, skor beserta rinciannya, dan
   ringkasan harian dari dict yang sama.
+- Pantau + ekspor (18 test): pelacak berkas — baca dari awal
+  vs dari ujung, baris baru antar panggilan hanya sekali, baris
+  rusak dihitung (baris kosong diabaikan), rotasi inode dan
+  ukuran mengecil terdeteksi sebagai rotasi; `pantau()` —
+  maks_putaran + tidur palsu (callback per putaran, akumulasi
+  entri bertambah), rotasi mereset akumulasi, Ctrl-C saat tidur
+  berhenti tenang, contoh `perilaku.log` 2 putaran (28 lalu 0);
+  ekspor CSV — isi ketiga berkas cocok hitungan tangan atas
+  `contoh/perilaku.log` (temuan 2 baris SQLi tinggi, perilaku
+  5 baris, IP 5 baris urut total menurun dengan skor 60/50/50),
+  CSV kosong tetap berheader, kunci hilang dikosongkan dan kunci
+  lebih diabaikan.
 
 ## Status Day-1
 
@@ -512,13 +673,34 @@ python3 -m unittest discover -s tests
 - [x] Unit test risiko + ambang + laporan (24 test baru; total 75 test lolos)
 - [x] README lengkap Day-3
 
-Versi saat ini: **0.1.0** (konsisten di `pyproject.toml`,
-`pantaulog/__init__.py`, dan `pantaulog --version`). Versi sengaja
-tetap 0.1.0 — v0.2.0 baru dipakai di Day-4 final, sesuai roadmap.
+## Status Day-4
 
-## Rencana selanjutnya (bukan janji)
+- [x] Mode pantau berkala (`--pantau`/`--putaran`/`--dari-awal`: pelacak berkas offset + inode, rotasi logrotate, bawaan dari ujung berkas, dedup perilaku/peringatan per putaran, exit 0)
+- [x] Ekspor CSV temuan/perilaku/profil IP (`--csv`: 3 berkas, header selalu ada, ditulis ulang tiap putaran di mode pantau, konfirmasi ke stderr)
+- [x] CLI mode pantau + ekspor CSV (temuan baru per putaran, `--json` satu baris per putaran, `--laporan`/`--laporan-md` diabaikan di mode pantau, validasi `--pantau`/`--putaran`)
+- [x] Unit test pantau + ekspor (18 test baru; total 93 test lolos)
+- [x] README final Day-4 + bump versi 0.2.0
 
-- **Day-4** — Mode pantau berkala + ekspor CSV + docs final v0.2.0.
+Versi saat ini: **0.2.0** (konsisten di `pyproject.toml`,
+`pantaulog/__init__.py`, dan `pantaulog --version`).
+
+## Proyek selesai di v0.2.0
+
+PantauLog selesai di v0.2.0: parser log gabungan, deteksi pola
+serangan (20 aturan), deteksi perilaku lintas waktu, skor risiko
+per IP, ambang peringatan, laporan teks/Markdown, mode pantau
+berkala, dan ekspor CSV — semuanya Python stdlib-only, offline,
+dengan 93 test.
+
+Ide lanjutan yang belum dijadwalkan (bukan janji):
+
+- Deteksi pola serangan tambahan (misalnya percobaan login
+  dengan kredensial bocor, atau pemindaian jalur admin yang
+  lebih luas).
+- Dukungan format log lain (misalnya JSON access log atau
+  format kustom).
+- Ambang perilaku yang bisa diubah lewat flag CLI, seperti
+  ambang skor yang sudah ada.
 
 ## Lisensi
 

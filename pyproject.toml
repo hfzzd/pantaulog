@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pantaulog"
-version = "0.1.0"
-description = "SIEM-lite untuk Indonesia: analisis log akses web (Nginx/Apache) untuk mendeteksi pola serangan — SQLi, XSS, brute-force, pemindaian — dengan ringkasan harian dan ambang peringatan."
+version = "0.2.0"
+description = "SIEM-lite untuk Indonesia: analisis log akses web (Nginx/Apache) untuk mendeteksi pola serangan — SQLi, XSS, brute-force, pemindaian — dengan ringkasan harian, ambang peringatan, mode pantau berkala, dan ekspor CSV."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.9"

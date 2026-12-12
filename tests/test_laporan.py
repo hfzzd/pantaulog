@@ -107,8 +107,8 @@ class TestLaporanPerilakuLog(unittest.TestCase):
     def test_tanggal_laporan_dan_versi_tercantum(self):
         self.assertIn(self.data["tanggal_laporan"], self.teks)
         self.assertIn(self.data["tanggal_laporan"], self.md)
-        self.assertIn("PantauLog 0.1.0", self.teks)
-        self.assertIn("PantauLog 0.1.0", self.md)
+        self.assertIn("PantauLog 0.2.0", self.teks)
+        self.assertIn("PantauLog 0.2.0", self.md)
 
 
 class TestLaporanLogBersih(unittest.TestCase):
